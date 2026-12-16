@@ -1,0 +1,13 @@
+# Nunca subir secretos
+*.key
+*.pem
+*.p12
+*.pfx
+keyfile
+*keyfile*
+.env
+*.env
+mongo_url*
+*secret*
+*secreto*
+*.csr
