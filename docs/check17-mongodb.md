@@ -112,19 +112,19 @@ mongodb://rocketchat:<CLAVE>@172.31.16.195:27017,172.31.18.195:27017,172.31.28.1
 | Prueba | Resultado | Evidencia |
 |---|---|---|
 | `rs.status()` | 1 PRIMARY + 2 SECONDARY, `health=1` | [check17-rs-status.png](../evidencias/check17-rs-status.png) |
-| Árbitro en `rs.status()` | `172.31.28.233:27018  ARBITER` | captura pendiente |
-| Replicación: insertar en el PRIMARY y leer en un SECONDARY | Los documentos aparecen en el SECONDARY | captura pendiente |
+| Árbitro en `rs.status()` | `172.31.28.233:27018  ARBITER` | [check17-arbitro.png](../evidencias/check17-arbitro.png) |
+| Replicación: insertar en el PRIMARY y leer en un SECONDARY | Los documentos aparecen en el SECONDARY | [check17-replicacion.png](../evidencias/check17-replicacion.png) |
 | Parar `mongod` en el PRIMARY | Un SECONDARY pasa a PRIMARY y el chat sigue funcionando | [check17-failover.png](../evidencias/check17-failover.png) |
 
 Prueba de replicación (base `pruebas`, colección `empleados`):
 
 ```javascript
-// En el PRIMARY (los documentos son de ejemplo)
+// En el PRIMARY
 use pruebas
 db.empleados.insertMany([
-  { nombre: "Ana",   departamento: "Sistemas" },
-  { nombre: "Jon",   departamento: "Redes" },
-  { nombre: "Maite", departamento: "Soporte" }
+  { nombre: "Iván",   dpto: "Sistemas" },
+  { nombre: "Antony", dpto: "Servicios" },
+  { nombre: "Alexis", dpto: "Redes" }
 ])
 
 // En un SECONDARY (mongosh -u admin -p --authenticationDatabase admin)
@@ -142,3 +142,5 @@ sudo systemctl start mongod         # mongo1 vuelve y recupera PRIMARY (priorida
 
 ![rs.status](../evidencias/check17-rs-status.png)
 ![failover](../evidencias/check17-failover.png)
+![árbitro](../evidencias/check17-arbitro.png)
+![replicación](../evidencias/check17-replicacion.png)
