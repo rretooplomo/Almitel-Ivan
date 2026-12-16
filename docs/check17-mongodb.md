@@ -7,13 +7,13 @@
 | mongo1 | `172.31.16.195` | PRIMARY (prioridad 2) | `/data/mongodb` (RAID-5) |
 | mongo2 | `172.31.18.195` | SECONDARY | `/var/lib/mongodb` |
 | mongo3 | `172.31.28.108` | SECONDARY | `/var/lib/mongodb` |
-| árbitro (en ldap01) | `172.31.28.233:27018` | ARBITER (vota, sin datos) | `/var/lib/mongo-arb` |
 
 * MongoDB **8.0** sobre Ubuntu 24.04, replica set **`rs0`**.
 * Autenticación interna entre nodos con **keyfile** (`/etc/mongodb/keyfile`, permisos 400, no se publica).
 * `authorization: enabled`: usuario `admin` (rol `root`) y usuario `rocketchat`
   con `readWrite` **solo** sobre la base `rocketchat`.
-* Security group: TCP 27017 (datos) y 27018 (árbitro) abiertos solo a la VPC (`172.31.0.0/16`).
+* Security group: TCP 27017 abierto solo a la VPC (`172.31.0.0/16`).
+* **Sin TLS en MongoDB:** el tráfico entre nodos y con Rocket.Chat va dentro de la VPC privada, protegido por keyfile, usuarios con contraseña y el security group. LDAPS y HTTPS de Rocket.Chat sí van cifrados con TLS.
 
 ## Instalación con el script
 
@@ -46,57 +46,25 @@ security:
   authorization: enabled
 ```
 
-## Árbitro
+## Árbitro (probado y retirado)
 
-Las dos instancias EC2 creadas para el árbitro ("mongo arb") las terminó AWS
-(límites del Learner Lab), así que el árbitro se montó en **ldap01**, que ya
-estaba encendido, como una segunda instancia de `mongod` en el puerto **27018**.
-Un árbitro no guarda datos, solo vota en las elecciones de PRIMARY, así que
-apenas consume recursos.
-
-`/etc/mongod-arb.conf` en ldap01 (usa el mismo keyfile que el resto de nodos):
-
-```yaml
-storage:
-  dbPath: /var/lib/mongo-arb
-systemLog:
-  destination: file
-  logAppend: true
-  path: /var/log/mongodb/mongod-arb.log
-net:
-  port: 27018
-  bindIp: 127.0.0.1,172.31.28.233
-replication:
-  replSetName: rs0
-security:
-  keyFile: /etc/mongodb/keyfile
-```
-
-Se arranca como servicio systemd propio, `mongod-arb`:
-
-```bash
-sudo mkdir -p /var/lib/mongo-arb && sudo chown mongodb:mongodb /var/lib/mongo-arb
-sudo systemctl enable --now mongod-arb
-sudo ss -tlnp | grep 27018
-```
-
-En el security group de ldap01: TCP 27018 desde `172.31.0.0/16`.
-
-Alta en el replica set, desde el PRIMARY (como `admin`):
+Se llegó a añadir un árbitro (`mongod` en ldap01, puerto 27018, `rs.addArb`), y
+`rs.status()` lo mostraba como `ARBITER` ([captura](../evidencias/check17-arbitro.png)).
+Con 3 nodos de datos ya hay mayoría impar (3 votos), y el árbitro dejaba 4 votos,
+un número par que no añade tolerancia a fallos. Por indicación del profesor **se
+retiró**, y el clúster final tiene 3 nodos de datos.
 
 ```javascript
-// Con árbitro, MongoDB pide fijar el write concern por defecto antes de añadirlo
-db.adminCommand({ setDefaultRWConcern: 1, defaultWriteConcern: { w: "majority" } })
-rs.addArb("172.31.28.233:27018")
-rs.status().members.forEach(m => print(m.name + "  " + m.stateStr))
-// 172.31.28.233:27018  ARBITER
+// En el PRIMARY
+rs.remove("172.31.28.233:27018")
 ```
 
-> **Nota sobre los votos:** con 3 nodos de datos más el árbitro hay **4 votos**
-> (número par). La mayoría pasa a ser 3, así que el clúster sigue aguantando la
-> caída de un solo nodo, igual que sin árbitro. MongoDB recomienda un número
-> impar de votos; el árbitro tendría más sentido con 2 nodos de datos, o se
-> podría quitar el voto a un SECONDARY (`votes: 0`) para volver a 3.
+```bash
+# En ldap01
+sudo systemctl disable --now mongod-arb
+sudo rm -rf /var/lib/mongo-arb /etc/mongod-arb.conf
+# y quitar la regla 27018 del security group
+```
 
 ## Conexión de Rocket.Chat
 
@@ -112,7 +80,6 @@ mongodb://rocketchat:<CLAVE>@172.31.16.195:27017,172.31.18.195:27017,172.31.28.1
 | Prueba | Resultado | Evidencia |
 |---|---|---|
 | `rs.status()` | 1 PRIMARY + 2 SECONDARY, `health=1` | [check17-rs-status.png](../evidencias/check17-rs-status.png) |
-| Árbitro en `rs.status()` | `172.31.28.233:27018  ARBITER` | [check17-arbitro.png](../evidencias/check17-arbitro.png) |
 | Replicación: insertar en el PRIMARY y leer en un SECONDARY | Los documentos aparecen en el SECONDARY | [check17-replicacion.png](../evidencias/check17-replicacion.png) |
 | Parar `mongod` en el PRIMARY | Un SECONDARY pasa a PRIMARY y el chat sigue funcionando | [check17-failover.png](../evidencias/check17-failover.png) |
 
@@ -142,5 +109,4 @@ sudo systemctl start mongod         # mongo1 vuelve y recupera PRIMARY (priorida
 
 ![rs.status](../evidencias/check17-rs-status.png)
 ![failover](../evidencias/check17-failover.png)
-![árbitro](../evidencias/check17-arbitro.png)
 ![replicación](../evidencias/check17-replicacion.png)
