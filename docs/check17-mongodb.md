@@ -7,12 +7,13 @@
 | mongo1 | `172.31.16.195` | PRIMARY (prioridad 2) | `/data/mongodb` (RAID-5) |
 | mongo2 | `172.31.18.195` | SECONDARY | `/var/lib/mongodb` |
 | mongo3 | `172.31.28.108` | SECONDARY | `/var/lib/mongodb` |
+| árbitro (en ldap01) | `172.31.28.233:27018` | ARBITER (vota, sin datos) | `/var/lib/mongo-arb` |
 
 * MongoDB **8.0** sobre Ubuntu 24.04, replica set **`rs0`**.
 * Autenticación interna entre nodos con **keyfile** (`/etc/mongodb/keyfile`, permisos 400, no se publica).
 * `authorization: enabled`: usuario `admin` (rol `root`) y usuario `rocketchat`
   con `readWrite` **solo** sobre la base `rocketchat`.
-* Security group: TCP 27017 abierto solo a la VPC (`172.31.0.0/16`).
+* Security group: TCP 27017 (datos) y 27018 (árbitro) abiertos solo a la VPC (`172.31.0.0/16`).
 
 ## Instalación con el script
 
@@ -45,6 +46,58 @@ security:
   authorization: enabled
 ```
 
+## Árbitro
+
+Las dos instancias EC2 creadas para el árbitro ("mongo arb") las terminó AWS
+(límites del Learner Lab), así que el árbitro se montó en **ldap01**, que ya
+estaba encendido, como una segunda instancia de `mongod` en el puerto **27018**.
+Un árbitro no guarda datos, solo vota en las elecciones de PRIMARY, así que
+apenas consume recursos.
+
+`/etc/mongod-arb.conf` en ldap01 (usa el mismo keyfile que el resto de nodos):
+
+```yaml
+storage:
+  dbPath: /var/lib/mongo-arb
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod-arb.log
+net:
+  port: 27018
+  bindIp: 127.0.0.1,172.31.28.233
+replication:
+  replSetName: rs0
+security:
+  keyFile: /etc/mongodb/keyfile
+```
+
+Se arranca como servicio systemd propio, `mongod-arb`:
+
+```bash
+sudo mkdir -p /var/lib/mongo-arb && sudo chown mongodb:mongodb /var/lib/mongo-arb
+sudo systemctl enable --now mongod-arb
+sudo ss -tlnp | grep 27018
+```
+
+En el security group de ldap01: TCP 27018 desde `172.31.0.0/16`.
+
+Alta en el replica set, desde el PRIMARY (como `admin`):
+
+```javascript
+// Con árbitro, MongoDB pide fijar el write concern por defecto antes de añadirlo
+db.adminCommand({ setDefaultRWConcern: 1, defaultWriteConcern: { w: "majority" } })
+rs.addArb("172.31.28.233:27018")
+rs.status().members.forEach(m => print(m.name + "  " + m.stateStr))
+// 172.31.28.233:27018  ARBITER
+```
+
+> **Nota sobre los votos:** con 3 nodos de datos más el árbitro hay **4 votos**
+> (número par). La mayoría pasa a ser 3, así que el clúster sigue aguantando la
+> caída de un solo nodo, igual que sin árbitro. MongoDB recomienda un número
+> impar de votos; el árbitro tendría más sentido con 2 nodos de datos, o se
+> podría quitar el voto a un SECONDARY (`votes: 0`) para volver a 3.
+
 ## Conexión de Rocket.Chat
 
 Rocket.Chat ya usa este clúster. La cadena tiene esta forma (la real, con la
@@ -59,7 +112,26 @@ mongodb://rocketchat:<CLAVE>@172.31.16.195:27017,172.31.18.195:27017,172.31.28.1
 | Prueba | Resultado | Evidencia |
 |---|---|---|
 | `rs.status()` | 1 PRIMARY + 2 SECONDARY, `health=1` | [check17-rs-status.png](../evidencias/check17-rs-status.png) |
+| Árbitro en `rs.status()` | `172.31.28.233:27018  ARBITER` | captura pendiente |
+| Replicación: insertar en el PRIMARY y leer en un SECONDARY | Los documentos aparecen en el SECONDARY | captura pendiente |
 | Parar `mongod` en el PRIMARY | Un SECONDARY pasa a PRIMARY y el chat sigue funcionando | [check17-failover.png](../evidencias/check17-failover.png) |
+
+Prueba de replicación (base `pruebas`, colección `empleados`):
+
+```javascript
+// En el PRIMARY (los documentos son de ejemplo)
+use pruebas
+db.empleados.insertMany([
+  { nombre: "Ana",   departamento: "Sistemas" },
+  { nombre: "Jon",   departamento: "Redes" },
+  { nombre: "Maite", departamento: "Soporte" }
+])
+
+// En un SECONDARY (mongosh -u admin -p --authenticationDatabase admin)
+db.getMongo().setReadPref("secondary")
+use pruebas
+db.empleados.find()        // salen los mismos documentos: se han replicado
+```
 
 ```bash
 # failover
